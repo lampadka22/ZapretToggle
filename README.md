@@ -1,6 +1,6 @@
 # Zapret Toggle
 
-Небольшая оболочка для Windows, которая включает и выключает обход DPI ([zapret-discord-youtube](https://github.com/flowseal/zapret-discord-youtube)) одной кнопкой и показывает текущее состояние.
+Небольшая оболочка для Windows, которая включает и выключает ([zapret-discord-youtube](https://github.com/flowseal/zapret-discord-youtube)) одной кнопкой и показывает текущее состояние.
 
 <p align="center">
   <img src="docs/stopped.png" width="420" alt="Выключено">
