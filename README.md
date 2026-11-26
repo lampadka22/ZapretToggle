@@ -41,7 +41,7 @@
 
 ## Первый запуск
 
-1. Скачайте и распакуйте [zapret-discord-youtube](https://github.com/flowseal/zapret-discord-youtube).
+1. Скачайте и распакуйте zapret
 2. Запустите Zapret Toggle и подтвердите запрос UAC.
 3. Нажмите «…» и выберите нужный `.bat`, например `general (ALT11).bat`.
 4. Нажмите «Включить».
