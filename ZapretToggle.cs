@@ -49,6 +49,8 @@ namespace ZapretToggle
         Task currentOp;
         FlatRoundButton browseButton;
         FlatRoundButton pickButton;
+        ToolTip tips;
+        const string pickTip = "Выберите папку, где установлен zapret.\nТест сам подберёт лучший батник.";
         volatile bool picking;
         string lastPickDir;
         volatile Process testProc;
@@ -148,6 +150,15 @@ namespace ZapretToggle
             };
             pickButton.Click += (s, e) => PickBest();
             Controls.Add(pickButton);
+
+            tips = new ToolTip
+            {
+                InitialDelay = 350,
+                ReshowDelay = 100,
+                AutoPopDelay = 12000,
+                ShowAlways = true
+            };
+            tips.SetToolTip(pickButton, pickTip);
 
             tray = new NotifyIcon { Visible = true, ContextMenuStrip = BuildTrayMenu() };
             tray.MouseUp += (s, e) => OnTrayMouseUp(e);
