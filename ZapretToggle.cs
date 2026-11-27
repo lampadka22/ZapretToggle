@@ -41,6 +41,8 @@ namespace ZapretToggle
         bool running, busy;
         volatile bool exiting;
         bool autoStartTried;
+        DateTime lastLeftClick = DateTime.MinValue;
+        Point lastLeftPoint;
         Icon currentIcon;
         ToolStripMenuItem trayToggle;
         Task currentOp;
@@ -126,7 +128,7 @@ namespace ZapretToggle
             Controls.Add(browse);
 
             tray = new NotifyIcon { Visible = true, ContextMenuStrip = BuildTrayMenu() };
-            tray.DoubleClick += (s, e) => ShowFromTray();
+            tray.MouseUp += (s, e) => OnTrayMouseUp(e);
 
             LoadSettings();
             running = IsRunning();
@@ -436,6 +438,31 @@ namespace ZapretToggle
             WindowState = FormWindowState.Normal;
             Activate();
             BringToFront();
+        }
+
+        void OnTrayMouseUp(MouseEventArgs e)
+        {
+            // Только двойной клик левой кнопкой открывает окно.
+            // Правый клик всегда только показывает контекстное меню.
+            if (e.Button != MouseButtons.Left)
+            {
+                lastLeftClick = DateTime.MinValue;
+                return;
+            }
+
+            DateTime now = DateTime.Now;
+            if (lastLeftClick != DateTime.MinValue &&
+                (now - lastLeftClick).TotalMilliseconds <= SystemInformation.DoubleClickTime &&
+                Math.Abs(e.X - lastLeftPoint.X) <= SystemInformation.DoubleClickSize.Width &&
+                Math.Abs(e.Y - lastLeftPoint.Y) <= SystemInformation.DoubleClickSize.Height)
+            {
+                lastLeftClick = DateTime.MinValue;
+                ShowFromTray();
+                return;
+            }
+
+            lastLeftClick = now;
+            lastLeftPoint = new Point(e.X, e.Y);
         }
 
         protected override void OnResize(EventArgs e)
