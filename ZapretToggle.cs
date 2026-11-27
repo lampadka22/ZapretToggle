@@ -7,6 +7,7 @@ using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -46,6 +47,11 @@ namespace ZapretToggle
         Icon currentIcon;
         ToolStripMenuItem trayToggle;
         Task currentOp;
+        FlatRoundButton browseButton;
+        FlatRoundButton pickButton;
+        volatile bool picking;
+        string lastPickDir;
+        volatile Process testProc;
 
         public MainForm()
         {
@@ -92,7 +98,7 @@ namespace ZapretToggle
             pathPanel = new RoundPanel
             {
                 Location = new Point(20, 156),
-                Size = new Size(356, 30),
+                Size = new Size(244, 30),
                 Radius = 8,
                 Fill = Ui.Field,
                 BackColor = Ui.Bg
@@ -102,7 +108,7 @@ namespace ZapretToggle
             pathBox = new TextBox
             {
                 Location = new Point(10, 7),
-                Size = new Size(336, 18),
+                Size = new Size(224, 18),
                 BorderStyle = BorderStyle.None,
                 BackColor = Ui.Field,
                 ForeColor = Color.FromArgb(232, 233, 235),
@@ -111,10 +117,10 @@ namespace ZapretToggle
             pathBox.TextChanged += (s, e) => SaveSettings();
             pathPanel.Controls.Add(pathBox);
 
-            var browse = new FlatRoundButton
+            browseButton = new FlatRoundButton
             {
                 Text = "…",
-                Location = new Point(384, 156),
+                Location = new Point(272, 156),
                 Size = new Size(36, 30),
                 Radius = 8,
                 Font = new Font("Segoe UI Semibold", 11f),
@@ -124,8 +130,24 @@ namespace ZapretToggle
                 HoverColor = Ui.Button2Hover,
                 PressColor = Ui.Button2Press
             };
-            browse.Click += (s, e) => Browse();
-            Controls.Add(browse);
+            browseButton.Click += (s, e) => Browse();
+            Controls.Add(browseButton);
+
+            pickButton = new FlatRoundButton
+            {
+                Text = "Подобрать",
+                Location = new Point(316, 156),
+                Size = new Size(104, 30),
+                Radius = 8,
+                Font = new Font("Segoe UI Semibold", 8.5f),
+                ForeColor = Color.FromArgb(220, 221, 224),
+                BackColor = Ui.Bg,
+                BaseColor = Ui.Button2,
+                HoverColor = Ui.Button2Hover,
+                PressColor = Ui.Button2Press
+            };
+            pickButton.Click += (s, e) => PickBest();
+            Controls.Add(pickButton);
 
             tray = new NotifyIcon { Visible = true, ContextMenuStrip = BuildTrayMenu() };
             tray.MouseUp += (s, e) => OnTrayMouseUp(e);
@@ -137,6 +159,7 @@ namespace ZapretToggle
             poll = new Timer { Interval = 1000 };
             poll.Tick += (s, e) =>
             {
+                if (picking) return;
                 bool r = IsRunning();
                 if (r != running && !busy) { running = r; UpdateUi(); }
             };
@@ -154,11 +177,21 @@ namespace ZapretToggle
 
         void UpdateUi()
         {
-            statusPill.On = running;
-            statusPill.Text = running ? "Запущено" : "Остановлено";
-            statusPill.Invalidate();
+            bool idle = !busy && !picking;
 
-            toggleButton.Enabled = !busy;
+            if (!picking)
+            {
+                statusPill.Busy = false;
+                statusPill.On = running;
+                statusPill.Text = running ? "Запущено" : "Остановлено";
+                statusPill.Invalidate();
+            }
+
+            toggleButton.Enabled = idle;
+            browseButton.Enabled = idle;
+            pickButton.Enabled = idle;
+            pathBox.Enabled = idle;
+
             if (!busy)
             {
                 toggleButton.Text = running ? "Выключить" : "Включить";
@@ -171,7 +204,7 @@ namespace ZapretToggle
             if (trayToggle != null)
             {
                 trayToggle.Text = running ? "Выключить" : "Включить";
-                trayToggle.Enabled = !busy;
+                trayToggle.Enabled = idle;
             }
 
             SetTrayIcon(running);
@@ -263,7 +296,7 @@ namespace ZapretToggle
             finally
             {
                 busy = false;
-                if (!exiting)
+                if (!exiting && !picking)
                 {
                     running = IsRunning();
                     UpdateUi();
@@ -285,8 +318,11 @@ namespace ZapretToggle
             finally
             {
                 busy = false;
-                running = IsRunning();
-                UpdateUi();
+                if (!exiting && !picking)
+                {
+                    running = IsRunning();
+                    UpdateUi();
+                }
             }
         }
 
@@ -402,6 +438,272 @@ namespace ZapretToggle
             }
         }
 
+        void PickBest()
+        {
+            if (busy || picking) return;
+
+            string start = lastPickDir;
+            string cur = pathBox.Text.Trim().Trim('"');
+            if (cur.Length > 0)
+            {
+                try
+                {
+                    string d = Path.GetDirectoryName(cur);
+                    if (!string.IsNullOrEmpty(d) && Directory.Exists(d)) start = d;
+                }
+                catch { }
+            }
+            if (string.IsNullOrEmpty(start) || !Directory.Exists(start))
+                start = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+            string dir;
+            using (var dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = "Выберите папку, в которой установлен zapret";
+                dlg.SelectedPath = start;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                dir = dlg.SelectedPath;
+            }
+
+            string script = Path.Combine(Path.Combine(dir, "utils"), "test zapret.ps1");
+            if (!File.Exists(script))
+            {
+                MessageBox.Show(this,
+                    "В выбранной папке не найден zapret.\nОжидался файл:\n" + script,
+                    "Zapret", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            lastPickDir = dir;
+            PickBestAsync(dir, script);
+        }
+
+        async void PickBestAsync(string dir, string script)
+        {
+            if (picking) return;
+
+            picking = true;
+            busy = true;
+            bool wasRunning = IsRunning();
+
+            SetBusy("Идёт подбор…");
+            SetPickProgress(0, 0);
+            browseButton.Enabled = false;
+            pickButton.Enabled = false;
+            pathBox.Enabled = false;
+
+            string best = null;
+            try
+            {
+                if (wasRunning) await Task.Run(() => StopWinws());
+                best = await Task.Run(() => RunZapretTest(dir, script, ReportProgress));
+            }
+            catch (Exception ex)
+            {
+                best = null;
+                MessageBox.Show(this, "Не удалось выполнить подбор:\n" + ex.Message, "Zapret",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                picking = false;
+                busy = false;
+            }
+
+            if (best != null)
+            {
+                string full = Path.Combine(dir, best);
+                if (!File.Exists(full)) full = Path.Combine(dir, best + ".bat");
+                if (File.Exists(full))
+                {
+                    pathBox.Text = full;
+                    best = Path.GetFileName(full);
+                }
+                else best = null;
+            }
+
+            running = IsRunning();
+            UpdateUi();
+
+            if (best != null)
+            {
+                MessageBox.Show(this,
+                    "Найден лучший батник:\n" + best + "\n\nОн подставлен в поле «Батник».",
+                    "Zapret", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else
+            {
+                MessageBox.Show(this,
+                    "Не удалось определить лучший батник.\nПроверьте, что zapret установлен и тест завершился без ошибок.",
+                    "Zapret", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+
+            if (wasRunning) BeginToggle();
+        }
+
+        void SetPickProgress(int n, int total)
+        {
+            statusPill.Busy = true;
+            statusPill.On = false;
+            statusPill.Text = total > 0 ? "Подбор " + n + "/" + total : "Подбор…";
+            statusPill.Invalidate();
+            tray.Text = "Zapret: подбор батника";
+        }
+
+        void ReportProgress(int n, int total)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((MethodInvoker)(() =>
+                {
+                    if (!picking) return;
+                    SetPickProgress(n, total);
+                }));
+            }
+            catch { }
+        }
+
+        string RunZapretTest(string dir, string script, Action<int, int> progress)
+        {
+            var psi = new ProcessStartInfo("powershell.exe",
+                "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\"")
+            {
+                WorkingDirectory = dir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+
+            DateTime started = DateTime.Now;
+
+            using (var p = new Process { StartInfo = psi })
+            {
+                p.Start();
+                testProc = p;
+                try
+                {
+                    // Тест спрашивает тип теста и режим: везде первая опция.
+                    p.StandardInput.Write("1\r\n1\r\n");
+                    p.StandardInput.Close();
+                }
+                catch { }
+
+                var errTask = Task.Run(() => { try { p.StandardError.ReadToEnd(); } catch { } });
+                var hideTask = Task.Run(() => HideTestConsoles(started));
+
+                string best = null;
+                try
+                {
+                    var sw = Stopwatch.StartNew();
+                    string line;
+                    while ((line = p.StandardOutput.ReadLine()) != null)
+                    {
+                        if (sw.Elapsed.TotalMinutes > 45)
+                        {
+                            try { p.Kill(); } catch { }
+                            break;
+                        }
+
+                        var mp = Regex.Match(line, @"\[(\d+)/(\d+)\]\s+\S");
+                        if (mp.Success)
+                        {
+                            int n, total;
+                            if (int.TryParse(mp.Groups[1].Value, out n) &&
+                                int.TryParse(mp.Groups[2].Value, out total))
+                                progress(n, total);
+                        }
+
+                        var mb = Regex.Match(line, @"Best config:\s*(.+?)\s*$");
+                        if (mb.Success)
+                        {
+                            string name = mb.Groups[1].Value.Trim();
+                            if (name.Length > 0) best = name;
+                        }
+                    }
+                    try { p.WaitForExit(60000); } catch { }
+                }
+                finally
+                {
+                    try { errTask.Wait(2000); } catch { }
+                }
+
+                if (best == null) best = ReadBestFromResults(dir, started);
+                testProc = null;
+                return best;
+            }
+        }
+
+        static string ReadBestFromResults(string dir, DateTime since)
+        {
+            try
+            {
+                string rd = Path.Combine(Path.Combine(dir, "utils"), "test results");
+                if (!Directory.Exists(rd)) return null;
+
+                FileInfo newest = null;
+                foreach (var f in new DirectoryInfo(rd).GetFiles("test_results_*.txt"))
+                {
+                    if (f.LastWriteTime < since.AddMinutes(-2)) continue;
+                    if (newest == null || f.LastWriteTime > newest.LastWriteTime) newest = f;
+                }
+                if (newest == null) return null;
+
+                foreach (var line in File.ReadAllLines(newest.FullName))
+                {
+                    var m = Regex.Match(line, @"Best strategy:\s*(.+?)\s*$");
+                    if (m.Success) return m.Groups[1].Value.Trim();
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        void HideTestConsoles(DateTime since)
+        {
+            while (picking && !exiting)
+            {
+                try
+                {
+                    var pids = new HashSet<uint>();
+                    foreach (var name in new[] { "cmd", "winws", "conhost", "powershell" })
+                    {
+                        foreach (var pr in Process.GetProcessesByName(name))
+                        {
+                            try
+                            {
+                                if (pr.StartTime >= since.AddSeconds(-2)) pids.Add((uint)pr.Id);
+                            }
+                            catch { }
+                            pr.Dispose();
+                        }
+                    }
+
+                    if (pids.Count > 0)
+                    {
+                        EnumWindows((h, l) =>
+                        {
+                            uint pid;
+                            GetWindowThreadProcessId(h, out pid);
+                            if (pids.Contains(pid))
+                            {
+                                var sb = new StringBuilder(64);
+                                GetClassName(h, sb, 64);
+                                if (sb.ToString() == "ConsoleWindowClass")
+                                    ShowWindow(h, SW_HIDE);
+                            }
+                            return true;
+                        }, IntPtr.Zero);
+                    }
+                }
+                catch { }
+
+                System.Threading.Thread.Sleep(150);
+            }
+        }
+
         ContextMenuStrip BuildTrayMenu()
         {
             var m = new ContextMenuStrip();
@@ -412,7 +714,7 @@ namespace ZapretToggle
             m.Opening += (s, e) =>
             {
                 trayToggle.Text = IsRunning() ? "Выключить" : "Включить";
-                trayToggle.Enabled = !busy;
+                trayToggle.Enabled = !busy && !picking;
             };
             return m;
         }
@@ -421,8 +723,14 @@ namespace ZapretToggle
         {
             if (exiting) return;
             exiting = true;
+            picking = false;
             if (poll != null) poll.Stop();
             if (tray != null) tray.Visible = false;
+
+            if (testProc != null)
+            {
+                try { testProc.Kill(); } catch { }
+            }
 
             if (currentOp != null)
             {
@@ -639,6 +947,7 @@ namespace ZapretToggle
     class StatusPill : Control
     {
         public bool On;
+        public bool Busy;
 
         public StatusPill()
         {
@@ -652,7 +961,9 @@ namespace ZapretToggle
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent != null ? Parent.BackColor : BackColor);
 
-            Color accent = On ? Color.FromArgb(46, 160, 67) : Color.FromArgb(203, 56, 55);
+            Color accent = Busy
+                ? Color.FromArgb(214, 158, 46)
+                : (On ? Color.FromArgb(46, 160, 67) : Color.FromArgb(203, 56, 55));
             var r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
 
             using (var path = Ui.Round(r, Height / 2f))
